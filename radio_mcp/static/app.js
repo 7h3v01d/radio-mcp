@@ -30,6 +30,7 @@
   async function api(path, body) {
     const r = await fetch(path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { showLogin(); throw new Error("unauthorized"); }
     if (!r.ok) { toast(j.detail || `Request failed (${r.status})`, true); throw new Error(j.detail); }
     return j;
   }
@@ -160,7 +161,7 @@
     $("vfd-msg").hidden = !m;
     if (m) $("vfd-msg-text").textContent = m.text;
 
-    renderPresets(); renderLog(); renderTracks(); renderLeds();
+    renderPresets(); renderLog(); renderTracks(); renderLeds(); renderAccess(); renderClients();
     $("ver").textContent = "v" + S.version;
     if (S.mcp.calls !== lastMcpCalls) {
       lastMcpCalls = S.mcp.calls;
@@ -195,19 +196,94 @@
       : `<li class="empty">NO TITLES RECEIVED YET</li>`;
   }
 
-  // ── MCP panel ───────────────────────────────
-  const origin = location.origin;
-  $("mcp-url").textContent = `${origin}/mcp`;
-  const copy = (id) => navigator.clipboard?.writeText($(id).textContent).then(() => toast("Copied"), () => toast("Copy failed", true));
-  $("copy-url").onclick = () => copy("mcp-url");
-  api("/api/tools").then((tools) => {
-    $("tools").innerHTML = tools.map((t) => `<div class="tool" data-tool="${esc(t.name)}"><b>${esc(t.name)}()</b><small title="${esc(t.description)}">${esc(t.description)}</small></div>`).join("");
-  }).catch(() => {});
+  // ── CONNECT panel ───────────────────────────
+  let snippets = [], snipSel = "url", reveal = false;
+  const copyText = (t) => navigator.clipboard?.writeText(t).then(() => toast("Copied"), () => toast("Copy failed", true));
+  async function loadConnect() {
+    const j = await api(`/api/connect?reveal=${reveal ? 1 : 0}`).catch(() => null);
+    if (!j) return;
+    snippets = j.snippets;
+    $("snip-reveal").hidden = !j.auth;
+    $("snip-reveal").textContent = reveal ? "HIDE TOKEN" : "SHOW TOKEN";
+    $("connect-hint").textContent = j.auth ? "TOKEN AUTH ON · ANY MCP CLIENT" : "OPEN PROTOCOL · ANY MCP CLIENT";
+    $("snip-tabs").innerHTML = snippets.map((x) => `<button role="tab" data-id="${x.id}" aria-selected="${x.id === snipSel}">${esc(x.title.toUpperCase())}</button>`).join("");
+    showSnip();
+  }
+  function showSnip() {
+    const x = snippets.find((v) => v.id === snipSel) || snippets[0];
+    if (!x) return;
+    $("snip-body").textContent = x.body;
+    $("snip-note").textContent = x.note;
+    document.querySelectorAll("#snip-tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.id === x.id));
+  }
+  $("snip-tabs").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { snipSel = b.dataset.id; showSnip(); } });
+  $("snip-copy").onclick = async () => {
+    if (!reveal && $("snip-reveal").hidden === false) {  // copy the real token, not the masked one
+      const j = await api("/api/connect?reveal=1").catch(() => null);
+      const x = j?.snippets.find((v) => v.id === snipSel); if (x) return copyText(x.body);
+    }
+    copyText($("snip-body").textContent);
+  };
+  $("snip-reveal").onclick = () => { reveal = !reveal; loadConnect(); };
+
+  function loadTools() {
+    api("/api/tools").then((tools) => {
+      $("tool-profile").textContent = `${tools.length} · ${S?.mcp?.profile?.toUpperCase() || ""}`;
+      $("tools").innerHTML = tools.map((t) => `<div class="tool" data-tool="${esc(t.name)}"><span class="rw ${t.read_only ? "" : "w"}">${t.read_only ? "READ" : "WRITE"}</span><b>${esc(t.name)}()</b><small title="${esc(t.description)}">${esc(t.description)}</small></div>`).join("");
+    }).catch(() => {});
+  }
   function flashMcp(tool) {
     const led = $("led-mcp"); led.classList.add("flash"); setTimeout(() => led.classList.remove("flash"), 600);
     const el = document.querySelector(`.tool[data-tool="${CSS.escape(tool)}"]`);
     if (el) { el.classList.add("hit"); setTimeout(() => el.classList.remove("hit"), 2500); }
   }
+  const ago = (t) => { const d = Math.max(0, Date.now() / 1000 - t); return d < 60 ? `${Math.round(d)}s ago` : d < 3600 ? `${Math.round(d / 60)}m ago` : `${Math.round(d / 3600)}h ago`; };
+  function renderClients() {
+    const cs = S.mcp.clients || [];
+    $("clients").innerHTML = cs.length ? cs.map((c) => `
+      <div class="client ${Date.now() / 1000 - c.last < 120 ? "live" : ""}"><i></i>
+        <div><b>${esc(c.name)}${c.version ? ` <small>${esc(c.version)}</small>` : ""}</b><br><small>${esc(c.transport)} · last: ${esc(c.last_tool || "")}()</small></div>
+        <div class="meta">${c.calls} call${c.calls === 1 ? "" : "s"}<br>${ago(c.last)}</div>
+      </div>`).join("") : `<div class="empty">NO MCP CLIENT HAS CALLED IN YET</div>`;
+  }
+
+  // ── LLM ACCESS panel ────────────────────────
+  let capDragging = false, capTimer;
+  const setPerms = (changes) => api("/api/permissions", changes).catch(() => {});
+  function renderAccess() {
+    const p = S.permissions; if (!p) return;
+    const m = $("perm-master");
+    m.classList.toggle("off", !p.enabled);
+    m.setAttribute("aria-pressed", p.enabled);
+    $("master-word").textContent = p.enabled ? "MCP LINK ENABLED" : "MCP KILL SWITCH ON";
+    $("master-sub").textContent = p.enabled ? "Assistants can see and control the radio within the limits below"
+                                            : "All AI access blocked: assistants can't see or control the radio";
+    $("master-act").textContent = p.enabled ? "KILL" : "RESTORE";
+    $("perm-grid").classList.toggle("locked", !p.enabled);
+    document.querySelectorAll("#perm-grid input").forEach((i) => { i.checked = !!p[i.dataset.perm]; });
+    if (!capDragging) $("perm-cap").value = p.max_volume;
+    $("perm-cap-val").textContent = pad(capDragging ? +$("perm-cap").value : p.max_volume, 3);
+    const recent = S.mcp.last && Date.now() / 1000 - S.mcp.last.t < 90;
+    const led = $("led-mcp");
+    if (!led.classList.contains("flash")) led.className = "led" + (!p.enabled ? " on red" : recent ? " on green" : "");
+  }
+  $("perm-master").onclick = () => {
+    const on = !S.permissions.enabled;
+    if (!on && !confirm("Engage the kill switch? Connected assistants will lose all access to the radio until you restore it.")) return;
+    setPerms({ enabled: on });
+  };
+  $("perm-grid").addEventListener("change", (e) => { const i = e.target; if (i.dataset.perm) setPerms({ [i.dataset.perm]: i.checked }); });
+  const cap = $("perm-cap");
+  cap.addEventListener("input", () => { capDragging = true; $("perm-cap-val").textContent = pad(+cap.value, 3); clearTimeout(capTimer); capTimer = setTimeout(() => setPerms({ max_volume: +cap.value }), 200); });
+  cap.addEventListener("change", () => { capDragging = false; setPerms({ max_volume: +cap.value }); });
+
+  // ── login (LAN mode with token) ─────────────
+  function showLogin() { $("login").hidden = false; setTimeout(() => $("login-token").focus(), 50); }
+  $("login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const r = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: $("login-token").value }) });
+    if (r.ok) location.reload(); else { $("login-err").textContent = "Wrong token."; $("login-token").select(); }
+  });
 
   // ── knob ────────────────────────────────────
   const ticks = $("ticks");
@@ -372,6 +448,10 @@
     es.onmessage = (e) => { S = JSON.parse(e.data); render(); syncAudio(); };
     es.onerror = () => { $("led-link").className = "led on red blink"; };
   }
-  connect();
-  report("idle");
+  let booted = false;
+  fetch("/api/state").then((r) => {
+    if (r.status === 401) return showLogin();
+    connect(); report("idle"); loadConnect(); loadTools(); booted = true;
+  }).catch(() => { connect(); });
+  setInterval(() => { if (booted && S) renderClients(); }, 5000);
 })();

@@ -121,20 +121,52 @@
     <div class="log" id="log"></div>
   </section>
 
+  <div class="col-left">
+  <!-- ── LLM ACCESS ─────────────────────────── -->
+  <section class="unit panel access">
+    <div class="panel-title"><h2>LLM ACCESS</h2><span class="hint">WHAT CONNECTED AI MAY DO · ENFORCED SERVER-SIDE</span></div>
+    <button class="master" id="perm-master" aria-pressed="true">
+      <span class="master-led"></span>
+      <span class="master-txt"><b id="master-word">MCP LINK ENABLED</b><small id="master-sub">Assistants can see and control the radio within the limits below</small></span>
+      <span class="master-act" id="master-act">KILL</span>
+    </button>
+    <div class="perm-grid" id="perm-grid">
+      <label class="perm"><input type="checkbox" data-perm="tune"><span class="sw"></span><span><b>TUNE</b><small>play · stop · next · prev</small></span></label>
+      <label class="perm"><input type="checkbox" data-perm="volume"><span class="sw"></span><span><b>VOLUME</b><small>level · mute</small></span></label>
+      <label class="perm"><input type="checkbox" data-perm="search"><span class="sw"></span><span><b>SEARCH</b><small>station directory</small></span></label>
+      <label class="perm"><input type="checkbox" data-perm="presets"><span class="sw"></span><span><b>PRESETS</b><small>store · clear slots</small></span></label>
+      <label class="perm"><input type="checkbox" data-perm="sleep"><span class="sw"></span><span><b>SLEEP</b><small>sleep timer</small></span></label>
+      <label class="perm"><input type="checkbox" data-perm="messages"><span class="sw"></span><span><b>DISPLAY</b><small>ticker messages</small></span></label>
+    </div>
+    <div class="cap">
+      <span class="plate-label">AI VOLUME CAP</span>
+      <input type="range" id="perm-cap" min="0" max="100" step="5" aria-label="Maximum volume the assistant may set">
+      <span class="seg small" id="perm-cap-val">100</span>
+    </div>
+  </section>
+
   <!-- ── HISTORY ────────────────────────────── -->
   <section class="unit panel history">
     <div class="panel-title"><h2>TRACK LOG</h2><span class="hint">FROM ICY STREAM METADATA</span></div>
     <ol class="tracks" id="tracks"><li class="empty">NO TITLES RECEIVED YET</li></ol>
   </section>
+  </div>
 
-  <!-- ── MCP ────────────────────────────────── -->
+  <!-- ── CONNECT ────────────────────────────── -->
   <section class="unit panel mcp">
-    <div class="panel-title"><h2>MCP INTERFACE</h2><span class="hint">OPEN PROTOCOL · ANY MCP CLIENT · LOCAL ONLY</span></div>
-    <div class="endpoint">
-      <label>MCP URL</label>
-      <code id="mcp-url">http://localhost:8765/mcp</code>
-      <button class="key small icon" id="copy-url" title="Copy"><svg><use href="#i-copy"/></svg></button>
+    <div class="panel-title"><h2>CONNECT</h2><span class="hint" id="connect-hint">OPEN PROTOCOL · ANY MCP CLIENT</span></div>
+    <div class="tabs" id="snip-tabs" role="tablist"></div>
+    <div class="snip">
+      <pre id="snip-body"></pre>
+      <div class="snip-bar">
+        <small id="snip-note"></small>
+        <button class="key small" id="snip-reveal" hidden>SHOW TOKEN</button>
+        <button class="key small icon" id="snip-copy" title="Copy"><svg><use href="#i-copy"/></svg></button>
+      </div>
     </div>
+    <div class="sub-title">CONNECTED CLIENTS</div>
+    <div class="clients" id="clients"><div class="empty">NO MCP CLIENT HAS CALLED IN YET</div></div>
+    <div class="sub-title">TOOLS <span id="tool-profile"></span></div>
     <div class="tools" id="tools"></div>
   </section>
 
@@ -143,6 +175,16 @@
 
 <audio id="audio" preload="none"></audio>
 <div class="toast" id="toast" hidden></div>
+<div class="login" id="login" hidden>
+  <form class="login-box panel screws" id="login-form">
+    <div class="logo">RADIO<em>//</em>MCP</div>
+    <div class="plate-label">ACCESS TOKEN REQUIRED</div>
+    <p>This radio is shared on your network and needs its token.<br>On the radio's computer, run <code>radio-mcp token</code> to see it.</p>
+    <input id="login-token" type="password" placeholder="PASTE TOKEN" autocomplete="current-password" autofocus>
+    <button class="key key-main" type="submit">UNLOCK</button>
+    <small id="login-err"></small>
+  </form>
+</div>
 <script src="/static/app.js"></script>
 </body>
 </html>
