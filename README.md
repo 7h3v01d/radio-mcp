@@ -1,5 +1,7 @@
 # RADIO//MCP
 
+<img width="2720" height="2000" alt="screenshot" src="screenshot.png" />
+
 A digital radio station your LLM can drive. It runs entirely on your machine. One small Python process gives you:
 
 | Surface | Where | For |
