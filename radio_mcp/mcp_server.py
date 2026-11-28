@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 from typing import Any, Optional
 
 from mcp.types import ToolAnnotations
@@ -247,6 +248,153 @@ def create_mcp(radio: Radio, profile: str = "full") -> _Server:
         radio.show_message(text, seconds, "mcp")
         return {"ok": True}
 
+    # ── favourites library ───────────────────────────────────────────
+    @mcp.tool(title="List favourites", annotations=_ann("List favourites", ro=True, idem=True))
+    async def list_favorites(ctx: Context, tag: str = "", query: str = "") -> dict:
+        """The user's favourite stations (unlimited, unlike the 8 presets), most played first.
+        Filter by one of the user's own `tag`s (e.g. "morning") or by `query` text. Each entry has a
+        `health` of ok / slow / dead / unknown. Prefer favourites when the user asks for 'my' stations."""
+        enter(ctx, "list_favorites", quiet=True)
+        favs = radio.library.list(tag, query, brief=True)
+        return {"favorites": favs, "count": len(favs), "tags": radio.library.all_tags()}
+
+    @mcp.tool(title="Add favourite", annotations=_ann("Add favourite", idem=True, open_world=True))
+    async def add_favorite(ctx: Context, station: Optional[str] = None, tags: str = "", note: str = "") -> dict:
+        """Add a station to the favourites library (or add tags to an existing favourite).
+        `station` accepts the same forms as play(); omit it to save what's playing now.
+        `tags` is a comma-separated list of the user's own labels, e.g. "morning, news"."""
+        enter(ctx, "add_favorite", "library")
+        st = await find(station) if station else radio.station
+        if not st:
+            raise ToolError("Nothing is tuned; pass a station.")
+        return {"ok": True, "favorite": radio.library.add(st, tags, note, "mcp")}
+
+    @mcp.tool(title="Remove favourite", annotations=_ann("Remove favourite", destructive=True, idem=True))
+    async def remove_favorite(ctx: Context, station: str) -> dict:
+        """Remove a station from the favourites library, by id or name. Only do this when asked."""
+        enter(ctx, "remove_favorite", "library")
+        try:
+            st = radio.library.remove(station, "mcp")
+        except ValueError as e:
+            raise ToolError(str(e)) from None
+        return {"ok": True, "removed": st.brief()}
+
+    @mcp.tool(title="Check station health", annotations=_ann("Check station health", ro=True, open_world=True))
+    async def check_stations(ctx: Context, station: Optional[str] = None) -> dict:
+        """Test whether streams actually work (takes a few seconds). Omit `station` to check all
+        favourites and presets. Results: ok, slow (laggy start) or dead (with the reason)."""
+        enter(ctx, "check_stations", quiet=True)
+        if station:
+            sts = [await find(station)]
+        else:
+            sts = None
+        res = await radio.library.check(sts, "mcp")
+        names = {s.id: s.name for s in radio.library._targets() + (sts or [])}
+        out = [{"id": i, "name": names.get(i, h.get("name", "")), "health": h["state"],
+                **({"error": h["error"]} if h.get("error") else {}),
+                **({"latency_ms": h["latency_ms"]} if h.get("latency_ms") is not None else {})}
+               for i, h in res.items()]
+        dead = [o["name"] for o in out if o["health"] == "dead"]
+        d = {"results": out, "dead": dead}
+        if dead:
+            d["hint"] = "Offer to run repair_station on the dead ones."
+        return d
+
+    @mcp.tool(title="Repair station", annotations=_ann("Repair station", open_world=True))
+    async def repair_station(ctx: Context, station: str) -> dict:
+        """Fix a dead favourite or preset: finds a working stream of the same station in the directory
+        and swaps it in, keeping the name, tags and preset slot."""
+        enter(ctx, "repair_station", "library")
+        try:
+            return await radio.library.repair(station, "mcp")
+        except (ValueError, RuntimeError) as e:
+            raise ToolError(str(e)) from None
+
+    # ── schedule ─────────────────────────────────────────────────────
+    @mcp.tool(title="List schedule", annotations=_ann("List schedule", ro=True, idem=True))
+    async def list_schedule(ctx: Context) -> dict:
+        """Alarms, timed shows, scheduled recordings and stop timers, soonest first (local time)."""
+        enter(ctx, "list_schedule", quiet=True)
+        d = {"entries": radio.scheduler.list(), "now": datetime.now().strftime("%a %d %b %H:%M")}
+        w = radio.scheduler.inaudible_warning()
+        if w:
+            d["warning"] = w
+        return d
+
+    @mcp.tool(title="Add schedule entry", annotations=_ann("Add schedule entry"))
+    async def add_schedule(ctx: Context, time: str, kind: str = "alarm", days: str = "once",
+                           station: str = "", minutes: int = 0, volume: Optional[int] = None,
+                           fade_seconds: int = 60, label: str = "", date: str = "") -> dict:
+        """Schedule something at a local `time` ("06:30", "6:30pm").
+        kind: "alarm" (play `station` with a gentle volume fade-in; omit station to use the last one),
+              "show" (play `station` for `minutes`, then stop), "record" (record `station` for `minutes`),
+              "stop" (stop playback - a bedtime timer).
+        days: "once" (next occurrence), "daily", "weekdays", "weekends" or "mon,wed,fri".
+        date: "YYYY-MM-DD" for a one-off on a specific day. `minutes` on an alarm = auto-stop after.
+        Confirm the details back to the user after creating it."""
+        enter(ctx, "add_schedule", "schedule")
+        if kind == "record":
+            try:
+                radio.require("record")
+            except PermissionDenied as e:
+                raise ToolError(str(e)) from None
+        try:
+            e = radio.scheduler.add(kind, time, days, station, minutes, volume, fade_seconds, label, date, "mcp")
+        except ValueError as ex:
+            raise ToolError(str(ex)) from None
+        return {"ok": True, "entry": e}
+
+    @mcp.tool(title="Remove schedule entry", annotations=_ann("Remove schedule entry", destructive=True, idem=True))
+    async def remove_schedule(ctx: Context, id: str) -> dict:
+        """Delete a schedule entry by its id (from list_schedule)."""
+        enter(ctx, "remove_schedule", "schedule")
+        try:
+            return {"ok": True, "removed": radio.scheduler.remove(id, "mcp")}
+        except ValueError as e:
+            raise ToolError(str(e)) from None
+
+    @mcp.tool(title="Enable / disable schedule entry", annotations=_ann("Enable / disable schedule entry", idem=True))
+    async def set_schedule_enabled(ctx: Context, id: str, enabled: bool) -> dict:
+        """Switch a schedule entry on or off without deleting it (e.g. skip tomorrow's alarm)."""
+        enter(ctx, "set_schedule_enabled", "schedule")
+        try:
+            return {"ok": True, "entry": radio.scheduler.set_enabled(id, enabled, "mcp")}
+        except ValueError as e:
+            raise ToolError(str(e)) from None
+
+    # ── recording ────────────────────────────────────────────────────
+    @mcp.tool(title="Start recording", annotations=_ann("Start recording", open_world=True))
+    async def start_recording(ctx: Context, station: Optional[str] = None, minutes: float = 60) -> dict:
+        """Record a stream to a file on the user's computer for `minutes` (default 60; capped by the
+        user's max). Omit `station` to record what's playing. Recording runs in the background and
+        does not affect what the user is listening to. A tracklist is saved next to the audio."""
+        enter(ctx, "start_recording", "record")
+        st = await find(station) if station else radio.station
+        if not st:
+            raise ToolError("Nothing is tuned; pass a station.")
+        try:
+            return {"ok": True, "recording": await radio.recorder.start(st, minutes, "mcp")}
+        except (ValueError, OSError) as e:
+            raise ToolError(str(e)) from None
+
+    @mcp.tool(title="Stop recording", annotations=_ann("Stop recording", idem=True))
+    async def stop_recording(ctx: Context, id: str = "") -> dict:
+        """Stop an active recording (by id or station name), or all of them if `id` is empty.
+        The file is kept."""
+        enter(ctx, "stop_recording", "record")
+        try:
+            return {"ok": True, "stopped": await radio.recorder.stop(id, "mcp")}
+        except ValueError as e:
+            raise ToolError(str(e)) from None
+
+    @mcp.tool(title="List recordings", annotations=_ann("List recordings", ro=True, idem=True))
+    async def list_recordings(ctx: Context, limit: int = 20) -> dict:
+        """Active recordings and saved recording files (newest first), with duration and track count."""
+        enter(ctx, "list_recordings", quiet=True)
+        return {"active": radio.recorder.active_brief(),
+                "files": radio.recorder.list_files(max(1, min(100, limit))),
+                "folder": str(radio.recorder.dir)}
+
     # ── resources & prompts ──────────────────────────────────────────
     @mcp.resource("radio://status", mime_type="application/json")
     def status_resource() -> str:
@@ -257,6 +405,23 @@ def create_mcp(radio: Radio, profile: str = "full") -> _Server:
     def presets_resource() -> str:
         """Preset bank as JSON."""
         return json.dumps([p.brief() if p else None for p in radio.presets], indent=1)
+
+    @mcp.resource("radio://favorites", mime_type="application/json")
+    def favorites_resource() -> str:
+        """Favourites library as JSON."""
+        return json.dumps(radio.library.list(brief=True), indent=1)
+
+    @mcp.resource("radio://schedule", mime_type="application/json")
+    def schedule_resource() -> str:
+        """Alarms and schedule as JSON."""
+        return json.dumps(radio.scheduler.list(), indent=1)
+
+    @mcp.prompt()
+    def wake_me(time: str = "06:30", mood: str = "gentle") -> str:
+        """Set up a weekday wake-up alarm with a fitting station."""
+        return (f"Set me a weekday alarm at {time}. Look at my favourites first (list_favorites) for a "
+                f"{mood} station, otherwise find one with search_stations. Use add_schedule with kind "
+                "'alarm', a 60 second fade and a modest volume, then confirm the time and station back to me.")
 
     @mcp.prompt()
     def dj_set(mood: str = "focused work") -> str:

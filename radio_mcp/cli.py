@@ -12,6 +12,18 @@
   quick control (talks to the running radio):
     status · play <preset|name|url> · stop · resume · next · prev · vol <0-100|+N|-N>
     mute · unmute · sleep <min> · say "<text>" · search <query> · mcp on|off
+
+  favourites & health:
+    fav [ls [tag]] · fav add [station] [--tags a,b] · fav rm <name> · check [name] · repair <name>
+
+  alarms & schedule (local time):
+    alarm 06:30 [station] [--days weekdays] [--vol 30] [--fade 60] [--stop-after 90] [--label "Wake up"]
+    alarm 22:00 --kind stop --days daily            bedtime stop
+    alarm 20:00 "BBC World Service" --kind record --stop-after 60      scheduled recording
+    schedule [ls] · schedule rm <id> · schedule on|off <id>
+
+  recording:
+    rec [minutes] [station] · rec stop [id] · rec ls
 """
 from __future__ import annotations
 
@@ -27,7 +39,8 @@ from . import config as config_mod
 from .config import VERSION, Config
 
 CTL = {"status", "play", "stop", "resume", "next", "prev", "vol", "volume", "mute", "unmute",
-       "sleep", "say", "search", "mcp"}
+       "sleep", "say", "search", "mcp", "fav", "favs", "favorites", "favourites", "check", "repair",
+       "alarm", "schedule", "alarms", "rec"}
 COMMANDS = {"serve", "dj", "doctor", "connect", "init", "config", "token", "help", "version"} | CTL
 A, D, R, G, X = ("\033[38;5;214m", "\033[2m", "\033[31m", "\033[32m", "\033[0m") if sys.stdout.isatty() else ("",) * 5
 
@@ -114,7 +127,7 @@ def serve(argv: list[str]) -> int:
 
     radio = Radio()
     try:
-        radio.configure(cfg.output, cfg.metadata, cfg.tool_profile, bool(cfg.token))
+        radio.apply_config(cfg)
     except RuntimeError as e:
         print(f"{R}! {e}{X}", file=sys.stderr)
         return 1
@@ -150,6 +163,7 @@ def serve(argv: list[str]) -> int:
                 log.info("GUI → %s/", cfg.base_url)
             else:
                 radio.load()
+                radio.start_background()
             try:
                 await mcp.run_stdio_async()
             finally:
@@ -238,7 +252,7 @@ def config_cmd(argv: list[str]) -> int:
         cur = getattr(disk, key)
         try:
             val = (raw.lower() in ("1", "true", "yes", "on")) if isinstance(cur, bool) else \
-                int(raw) if isinstance(cur, int) else raw
+                int(raw) if isinstance(cur, int) else float(raw) if isinstance(cur, float) else raw
         except ValueError:
             print(f"{R}'{raw}' is not a valid value for {key}.{X}")
             return 1
@@ -329,6 +343,110 @@ def ctl(cmd: str, argv: list[str]) -> int:
                 print(f"  {s['id']:<12} {s['name'][:48]:<48} {D}{s.get('country', '')} {s.get('tags', '')[:30]}{X}")
             print(f"{D}play one with: radio-mcp play <id>{X}")
             return 0
+        if cmd in ("fav", "favs", "favorites", "favourites"):
+            sub, rest = (argv[0] if argv else "ls"), " ".join(argv[1:]).strip()
+            if sub in ("ls", "list"):
+                r = call("GET", "/api/favorites" + (f"?tag={rest}" if rest else ""))
+                if not r["favorites"]:
+                    print(f"{D}No favourites yet. Add what's playing with: radio-mcp fav add{X}")
+                led = {"ok": G + "●" + X, "slow": A + "●" + X, "dead": R + "●" + X}
+                for f in r["favorites"]:
+                    tags = " ".join("#" + t for t in f["fav_tags"])
+                    print(f"  {led.get(f['health'], D + '○' + X)} {f['name'][:44]:<44} {D}{tags}  ▶{f['plays']}{X}")
+                return 0
+            if sub == "add":
+                tags = ""
+                if "--tags" in argv:
+                    i = argv.index("--tags")
+                    tags = " ".join(argv[i + 1:])
+                    rest = " ".join(argv[1:i]).strip()
+                r = call("POST", "/api/favorites", {"target": rest or None, "tags": tags})
+                print(f"★ {r['favorite']['name']}")
+                return 0
+            if sub in ("rm", "remove", "del"):
+                r = call("POST", "/api/favorites/remove", {"target": rest})
+                print(f"removed {r['removed']['name']}")
+                return 0
+            print("Usage: radio-mcp fav [ls [tag] | add [station] [--tags a,b] | rm <name>]")
+            return 1
+        if cmd == "check":
+            print(f"{D}probing streams…{X}")
+            r = call("POST", "/api/health/check", {"target": arg} if arg else None)
+            st = call("GET", "/api/state")
+            for i, hh in r["results"].items():
+                col = {"ok": G, "slow": A, "dead": R}.get(hh["state"], D)
+                extra = hh.get("error") or (f"{hh['latency_ms']} ms" if hh.get("latency_ms") is not None else "")
+                print(f"  {col}{hh['state']:<5}{X} {hh.get('name', i)[:44]:<44} {D}{extra}{X}")
+            if any(hh["state"] == "dead" for hh in r["results"].values()):
+                print(f"{D}fix one with: radio-mcp repair <name>{X}")
+            return 0
+        if cmd == "repair":
+            r = call("POST", "/api/health/repair", {"target": arg})
+            print(f"{G}repaired{X} {r['station']['name']}" if r["repaired"] else f"{A}{r['hint']}{X}")
+            return 0
+        if cmd == "alarm":
+            import argparse
+            ap = argparse.ArgumentParser(prog="radio-mcp alarm")
+            ap.add_argument("time")
+            ap.add_argument("station", nargs="*")
+            ap.add_argument("--days", default="once", help="once | daily | weekdays | weekends | mon,wed,fri")
+            ap.add_argument("--vol", type=int)
+            ap.add_argument("--fade", type=int, default=60)
+            ap.add_argument("--stop-after", type=int, default=0, metavar="MIN")
+            ap.add_argument("--label", default="")
+            ap.add_argument("--kind", default="alarm", choices=["alarm", "show", "record", "stop"])
+            ap.add_argument("--date", default="")
+            o = ap.parse_args(argv)
+            r = call("POST", "/api/schedule", {"time": o.time, "kind": o.kind, "days": o.days,
+                                                "station": " ".join(o.station), "minutes": o.stop_after,
+                                                "volume": o.vol, "fade": o.fade, "label": o.label, "date": o.date})
+            e = r["entry"]
+            print(f"⏰ {e['kind']} {e['time']} {e['days']}  {e.get('station', '')}  {D}next: {e.get('next', '-')}  id {e['id']}{X}")
+            if e.get("warning"):
+                print(f"{A}! {e['warning']}{X}")
+            return 0
+        if cmd in ("schedule", "alarms"):
+            sub, rest = (argv[0] if argv else "ls"), " ".join(argv[1:]).strip()
+            if sub in ("rm", "remove", "del"):
+                call("POST", "/api/schedule/remove", {"id": rest})
+                print("removed")
+                return 0
+            if sub in ("on", "off"):
+                call("POST", "/api/schedule/enable", {"id": rest, "enabled": sub == "on"})
+                print(f"{rest} {sub}")
+                return 0
+            r = call("GET", "/api/schedule")
+            if not r["entries"]:
+                print(f"{D}Nothing scheduled. Example: radio-mcp alarm 06:30 jazz --days weekdays{X}")
+            for e in r["entries"]:
+                flag = G + "on " + X if e["enabled"] else D + "off" + X
+                print(f"  {e['id']}  {flag} {e['kind']:<6} {e['time']} {e['days']:<14} {e.get('station', '')[:28]:<28}"
+                      f" {D}{e.get('label', '')} {('next ' + e['next']) if e.get('next') else ''}{X}")
+            if r.get("warning"):
+                print(f"{A}! {r['warning']}{X}")
+            return 0
+        if cmd == "rec":
+            sub = argv[0] if argv else ""
+            if sub == "stop":
+                r = call("POST", "/api/record/stop", {"id": " ".join(argv[1:])})
+                for x in r["stopped"]:
+                    print(f"■ {x['station']} → {x['file']}")
+                return 0
+            if sub in ("ls", "list"):
+                r = call("GET", "/api/recordings")
+                for x in r["active"]:
+                    print(f"  {R}●{X} {x['station']}  {x['elapsed_s'] // 60} min  {x['bytes'] / 1e6:.1f} MB")
+                for f in [f for f in r["files"] if not f["recording"]]:
+                    print(f"  {f['file'][:60]:<60} {D}{f['bytes'] / 1e6:6.1f} MB  {f['tracks']} tracks{X}")
+                print(f"{D}{r['folder']}{X}")
+                return 0
+            minutes, target = 60.0, argv
+            if argv and argv[0].replace(".", "", 1).isdigit():
+                minutes, target = float(argv[0]), argv[1:]
+            r = call("POST", "/api/record/start", {"target": " ".join(target) or None, "minutes": minutes})
+            x = r["recording"]
+            print(f"{R}●{X} recording {x['station']} for {minutes:g} min → {x['file']}")
+            return 0
         if cmd == "mcp":
             if arg not in ("on", "off"):
                 print("Usage: radio-mcp mcp on|off   (off = kill switch: assistants can't see or control the radio)")
@@ -354,6 +472,11 @@ def _print_status(s: dict) -> int:
         print(f"  ♪ {s['now_playing']}")
     print(f"  volume {s['volume']}{' (muted)' if s['muted'] else ''}  ·  preset {s.get('active_preset') or '-'}"
           f"  ·  MCP {'on' if s['permissions']['enabled'] else 'OFF'}  ·  {s['mcp']['calls']} MCP calls")
+    nxt = (s.get("schedule") or {}).get("next")
+    if nxt:
+        print(f"  ⏰ next: {nxt['kind']} {nxt['when']}  {nxt.get('label', '')}")
+    for x in (s.get("recording") or {}).get("active", []):
+        print(f"  {R}●{X} recording {x['station']} ({x['elapsed_s'] // 60} min)")
     return 0
 
 

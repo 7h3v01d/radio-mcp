@@ -18,7 +18,9 @@ def anyio_backend():
 
 
 @pytest.fixture
-def radio():
+def radio(tmp_path, monkeypatch):
+    import radio_mcp.core as core
+    monkeypatch.setattr(core, "DATA_DIR", tmp_path)   # fresh state.json per test
     from radio_mcp.core import Radio
     r = Radio()
     r.configure(output="browser", metadata=False)  # no side connections during tests

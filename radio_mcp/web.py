@@ -119,6 +119,34 @@ class ClientReq(BaseModel):
     error: str = ""
 
 
+class FavReq(BaseModel):
+    target: Optional[str] = None
+    tags: str = ""
+    note: Optional[str] = None
+
+
+class SchedReq(BaseModel):
+    time: str
+    kind: str = "alarm"
+    days: str = "once"
+    station: str = ""
+    minutes: int = 0
+    volume: Optional[int] = None
+    fade: int = 60
+    label: str = ""
+    date: str = ""
+
+
+class IdReq(BaseModel):
+    id: str = ""
+    enabled: bool = True
+
+
+class RecReq(BaseModel):
+    target: Optional[str] = None
+    minutes: float = 60
+
+
 class LoginReq(BaseModel):
     token: str
 
@@ -135,6 +163,7 @@ def build_app(radio: Radio, mcp, cfg: Config, *, load_state: bool = True) -> Fas
     async def lifespan(_app: FastAPI):
         if load_state:
             radio.load()
+            radio.start_background()
         async with mcp.session_manager.run():
             yield
         await radio.shutdown()
@@ -273,6 +302,120 @@ def build_app(radio: Radio, mcp, cfg: Config, *, load_state: bool = True) -> Fas
         return {"ok": True}
 
     # ── control & connect ──
+    # ── favourites & health ──
+    @app.get("/api/favorites")
+    async def api_favs(tag: str = "", q: str = ""):
+        return {"favorites": radio.library.list(tag, q), "tags": radio.library.all_tags()}
+
+    @app.post("/api/favorites")
+    async def api_fav_add(r: FavReq):
+        async def go():
+            st = await radio.find(r.target) if r.target else radio.station
+            if not st:
+                raise ValueError("Nothing tuned to add.")
+            return {"ok": True, "favorite": radio.library.add(st, r.tags, r.note, "gui")}
+        return await guard(go())
+
+    @app.post("/api/favorites/update")
+    async def api_fav_update(r: FavReq):
+        try:
+            return {"ok": True, "favorite": radio.library.set_tags(r.target or "", r.tags, r.note, "gui")}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/favorites/remove")
+    async def api_fav_rm(r: PlayReq):
+        try:
+            return {"ok": True, "removed": radio.library.remove(r.target, "gui").brief()}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/health/check")
+    async def api_check(r: Optional[FavReq] = None):
+        async def go():
+            sts = [await radio.find(r.target)] if r and r.target else None
+            return {"ok": True, "results": await radio.library.check(sts, "gui")}
+        return await guard(go())
+
+    @app.post("/api/health/repair")
+    async def api_repair(r: PlayReq):
+        return await guard(radio.library.repair(r.target, "gui"))
+
+    # ── schedule ──
+    @app.get("/api/schedule")
+    async def api_sched():
+        return radio.scheduler.snapshot()
+
+    @app.post("/api/schedule")
+    async def api_sched_add(r: SchedReq):
+        try:
+            return {"ok": True, "entry": radio.scheduler.add(r.kind, r.time, r.days, r.station, r.minutes,
+                                                             r.volume, r.fade, r.label, r.date, "gui")}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/schedule/remove")
+    async def api_sched_rm(r: IdReq):
+        try:
+            return {"ok": True, "removed": radio.scheduler.remove(r.id, "gui")}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/schedule/enable")
+    async def api_sched_en(r: IdReq):
+        try:
+            return {"ok": True, "entry": radio.scheduler.set_enabled(r.id, r.enabled, "gui")}
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/schedule/test")
+    async def api_sched_test(r: IdReq):
+        """Fire an entry right now (try an alarm before relying on it)."""
+        try:
+            e = radio.scheduler.find(r.id)
+            await radio.scheduler.fire(e)
+        except (ValueError, RuntimeError) as ex:
+            raise HTTPException(400, str(ex))
+        return {"ok": True}
+
+    # ── recordings ──
+    @app.get("/api/recordings")
+    async def api_recs():
+        return {"active": radio.recorder.active_brief(), "files": radio.recorder.list_files(100),
+                "folder": str(radio.recorder.dir)}
+
+    @app.post("/api/record/start")
+    async def api_rec_start(r: RecReq):
+        async def go():
+            st = await radio.find(r.target) if r.target else radio.station
+            if not st:
+                raise ValueError("Nothing tuned to record.")
+            return {"ok": True, "recording": await radio.recorder.start(st, r.minutes, "gui")}
+        return await guard(go())
+
+    @app.post("/api/record/stop")
+    async def api_rec_stop(r: Optional[IdReq] = None):
+        return {"ok": True, "stopped": await guard(radio.recorder.stop(r.id if r else "", "gui"))}
+
+    @app.get("/api/recordings/file/{name}")
+    async def api_rec_file(name: str, download: bool = True):
+        try:
+            p = radio.recorder.path_for(name)
+        except (ValueError, FileNotFoundError):
+            raise HTTPException(404, "No such recording")
+        return FileResponse(p, filename=p.name if download else None,
+                            content_disposition_type="attachment" if download else "inline")
+
+    @app.post("/api/recordings/delete")
+    async def api_rec_del(r: IdReq):
+        try:
+            radio.recorder.delete(r.id, "gui")
+        except FileNotFoundError:
+            raise HTTPException(404, "No such recording")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {"ok": True}
+
     @app.get("/api/permissions")
     async def get_perms():
         return radio.perms

@@ -162,6 +162,7 @@
     if (m) $("vfd-msg-text").textContent = m.text;
 
     renderPresets(); renderLog(); renderTracks(); renderLeds(); renderAccess(); renderClients();
+    renderLibrary(); renderSchedule(); renderRecording();
     $("ver").textContent = "v" + S.version;
     if (S.mcp.calls !== lastMcpCalls) {
       lastMcpCalls = S.mcp.calls;
@@ -179,6 +180,7 @@
         <span class="num">${pad(i + 1)}</span>
         <span class="nm">${p ? esc(p.name) : "— EMPTY —"}</span>
         <span class="tg">${p ? esc((p.tags || p.country || "").split(",").slice(0, 2).join(" · ")) : ""}</span>
+        ${p && S.library ? `<span class="hl ${health(p.id)}" title="${esc(hlTitle(p.id))}"></span>` : ""}
       </button>`).join("");
   }
 
@@ -195,6 +197,168 @@
       ? S.history.map((h) => `<li><span class="t">${hms(h.t).slice(0, 5)}</span><div><div class="ti">${esc(h.title)}</div><div class="st">${esc(h.station)}</div></div></li>`).join("")
       : `<li class="empty">NO TITLES RECEIVED YET</li>`;
   }
+
+
+  // ── LIBRARY ─────────────────────────────────
+  let libTag = "", favIds = new Set();
+  const HL_WORD = { ok: "STREAM OK", slow: "SLOW TO START", dead: "DEAD", checking: "CHECKING…", unknown: "NOT CHECKED YET" };
+  const health = (id) => (S.library?.health?.[id]?.state) || "unknown";
+  const hlTitle = (id) => { const h = S.library?.health?.[id]; if (!h) return HL_WORD.unknown; return `${HL_WORD[h.state] || h.state}${h.error ? " · " + h.error : ""}${h.latency_ms != null ? " · " + h.latency_ms + " ms" : ""}${h.checked ? " · checked " + hms(h.checked).slice(0, 5) : ""}`; };
+  function renderLibrary() {
+    const L = S.library; if (!L) return;
+    favIds = new Set(L.favorites.map((f) => f.id));
+    $("btn-check").textContent = L.checking ? "CHECKING…" : "CHECK ALL";
+    $("btn-check").disabled = L.checking;
+    const tags = L.tags;
+    if (libTag && !tags.includes(libTag)) libTag = "";
+    $("lib-tags").innerHTML = tags.map((t) => `<button data-tag="${esc(t)}" class="${t === libTag ? "on" : ""}">#${esc(t.toUpperCase())}</button>`).join("");
+    const q = $("lib-q").value.trim().toLowerCase();
+    const list = L.favorites.filter((f) => (!libTag || f.fav_tags.includes(libTag)) &&
+      (!q || f.name.toLowerCase().includes(q) || (f.tags || "").toLowerCase().includes(q) || f.fav_tags.join(" ").includes(q)));
+    const dead = L.favorites.filter((f) => health(f.id) === "dead").length;
+    $("lib-hint").textContent = `${L.favorites.length} FAVOURITES` + (dead ? ` · ${dead} DEAD` : "") + (L.auto_repair ? " · AUTO-REPAIR" : "");
+    $("lib-list").innerHTML = list.length ? list.map((f) => {
+      const h = health(f.id);
+      return `<div class="row ${h} ${S.station?.id === f.id && S.playing ? "playing" : ""}" data-id="${esc(f.id)}">
+        <span class="hl ${h}" title="${esc(hlTitle(f.id))}"></span>
+        <div class="info"><div class="n">${esc(f.name)}</div>
+          <div class="d"><span class="tagz">${esc(f.fav_tags.map((t) => "#" + t).join(" "))}</span> ${esc([f.country, f.codec, f.bitrate ? f.bitrate + "k" : "", f.plays ? "▶ " + f.plays : ""].filter(Boolean).join(" · "))}${f.note ? " · " + esc(f.note) : ""}</div></div>
+        <div class="acts">
+          ${h === "dead" ? `<button class="key xs warn" data-act="repair" title="Find a working stream for this station">REPAIR</button>` : ""}
+          <button class="key xs" data-act="tags" title="Edit tags">#</button>
+          <button class="key xs" data-act="rm" title="Remove from favourites">✕</button>
+          <button class="key xs key-main" data-act="play" title="Play"><svg><use href="#i-play"/></svg></button>
+        </div></div>`;
+    }).join("") : `<div class="empty">${L.favorites.length ? "NO FAVOURITES MATCH" : "NO FAVOURITES YET — PRESS ★ FAV ON THE DISPLAY OR ON A SEARCH RESULT"}</div>`;
+    const fb = $("fav-btn");
+    fb.hidden = !S.station;
+    const isFav = S.station && favIds.has(S.station.id);
+    fb.classList.toggle("on", !!isFav);
+    fb.title = isFav ? "In favourites (click to remove)" : "Add the current station to favourites";
+    $("sf-stations").innerHTML = [...L.favorites.map((f) => f.name), ...S.presets.filter(Boolean).map((p) => p.name)]
+      .filter((v, i, a) => a.indexOf(v) === i).map((n) => `<option value="${esc(n)}">`).join("");
+  }
+  $("lib-q").addEventListener("input", () => S && renderLibrary());
+  $("lib-tags").addEventListener("click", (e) => { const b = e.target.closest("[data-tag]"); if (!b) return; libTag = libTag === b.dataset.tag ? "" : b.dataset.tag; renderLibrary(); });
+  $("btn-check").onclick = () => api("/api/health/check", {}).then((j) => {
+    const v = Object.values(j.results || {}); const d = v.filter((h) => h.state === "dead").length;
+    toast(d ? `${d} of ${v.length} streams are dead — use REPAIR` : `All ${v.length} streams OK`, d > 0);
+  }).catch(() => {});
+  $("lib-list").addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-act]"); if (!b) return;
+    const id = b.closest(".row").dataset.id;
+    const f = S.library.favorites.find((x) => x.id === id); if (!f) return;
+    const act = b.dataset.act;
+    if (act === "play") { arm(); api("/api/play", { target: id }); }
+    else if (act === "rm") { if (confirm(`Remove ${f.name} from favourites?`)) api("/api/favorites/remove", { target: id }); }
+    else if (act === "tags") {
+      const t = prompt(`Tags for ${f.name} (comma separated):`, f.fav_tags.join(", "));
+      if (t !== null) api("/api/favorites/update", { target: id, tags: t });
+    } else if (act === "repair") {
+      b.textContent = "…"; b.disabled = true;
+      const j = await api("/api/health/repair", { target: id }).catch(() => null);
+      toast(j?.repaired ? `${f.name} repaired with a new stream` : (j?.hint || "Repair failed"), !j?.repaired);
+    }
+  });
+  $("fav-btn").onclick = () => {
+    if (!S.station) return;
+    if (favIds.has(S.station.id)) { if (confirm(`Remove ${S.station.name} from favourites?`)) api("/api/favorites/remove", { target: S.station.id }); }
+    else api("/api/favorites", { target: S.station.id }).then(() => toast(`★ ${S.station.name} added to favourites`));
+  };
+
+  // ── SCHEDULE ────────────────────────────────
+  const KIND_ICON = { alarm: "ALARM", show: "SHOW", record: "REC", stop: "STOP" };
+  function renderSchedule() {
+    const sc = S.schedule; if (!sc) return;
+    const w = $("sched-warn"); w.hidden = !sc.warning; w.textContent = sc.warning ? "⚠ " + sc.warning : "";
+    $("next-alarm").textContent = sc.next ? `${sc.next.when.split(" ").slice(0, 1)[0].toUpperCase()} ${sc.next.when.split(" ").pop()}` : "—";
+    $("next-alarm").title = sc.next ? `${sc.next.kind} · ${sc.next.label || ""} · in ${sc.next.in_min} min` : "";
+    $("sched-list").innerHTML = sc.entries.length ? sc.entries.map((e) => `
+      <div class="sched ${e.enabled ? "" : "off"}" data-id="${esc(e.id)}">
+        <span class="kind ${e.kind}">${KIND_ICON[e.kind]}</span>
+        <span class="tm">${esc(e.time)}</span>
+        <div class="what"><b>${esc(e.label || e.station || (e.kind === "stop" ? "Stop playback" : "Last station"))}</b>
+          <small>${esc([e.days.toUpperCase(), e.label && e.station ? e.station : "", e.minutes ? e.minutes + " MIN" : "", e.volume != null ? "VOL " + e.volume : "", e.fade ? "FADE " + e.fade + "S" : "", e.next ? "NEXT " + e.next.toUpperCase() : "", e.created_by && !["user", "gui"].includes(e.created_by) ? "BY " + e.created_by.toUpperCase() : ""].filter(Boolean).join(" · "))}</small></div>
+        <div class="acts">
+          <button class="mini-sw ${e.enabled ? "on" : ""}" data-act="toggle" title="${e.enabled ? "Disable" : "Enable"}" aria-pressed="${e.enabled}"></button>
+          <button class="key xs" data-act="test" title="Run it now to test">TEST</button>
+          <button class="key xs" data-act="rm" title="Delete">✕</button>
+        </div>
+      </div>`).join("") : `<div class="empty">NOTHING SCHEDULED</div>`;
+  }
+  $("sched-list").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-act]"); if (!b) return;
+    const id = b.closest(".sched").dataset.id, en = S.schedule.entries.find((x) => x.id === id);
+    if (b.dataset.act === "toggle") api("/api/schedule/enable", { id, enabled: !en.enabled }).catch((er) => toast(er.message, true));
+    else if (b.dataset.act === "rm") { if (confirm(`Delete this ${en.kind} at ${en.time}?`)) api("/api/schedule/remove", { id }); }
+    else if (b.dataset.act === "test") { arm(); api("/api/schedule/test", { id }).then(() => toast(`Testing ${en.kind}…`)).catch((er) => toast(er.message, true)); }
+  });
+  const kindSel = $("sf-kind");
+  const syncForm = () => {
+    const k = kindSel.value;
+    $("sf-min").placeholder = k === "alarm" ? "STOP AFTER MIN" : k === "stop" ? "—" : "LENGTH MIN";
+    $("sf-min").disabled = k === "stop"; $("sf-station").disabled = k === "stop";
+    $("sf-station").placeholder = k === "record" ? "STATION (REQUIRED)" : "STATION (BLANK = LAST)";
+  };
+  kindSel.addEventListener("change", syncForm); syncForm();
+  $("sched-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const body = { kind: kindSel.value, time: $("sf-time").value, days: $("sf-days").value,
+      station: $("sf-station").value.trim(), minutes: +$("sf-min").value || 0, label: $("sf-label").value.trim() };
+    api("/api/schedule", body).then((j) => {
+      toast(`${body.kind.toUpperCase()} set · next ${j.entry.next || "—"}`);
+      $("sf-label").value = ""; $("sf-min").value = "";
+    }).catch((er) => toast(er.message, true));
+  });
+
+  // ── RECORDING ───────────────────────────────
+  let recFiles = [], recFolder = "", lastRecSig = null;
+  const mb = (b) => (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + " MB";
+  async function loadRecordings() {
+    const j = await api("/api/recordings").catch(() => null);
+    if (!j) return;
+    recFiles = j.files; recFolder = j.folder; renderRecording();
+  }
+  function renderRecording() {
+    const R = S.recording; if (!R) return;
+    const now = Date.now() / 1000;
+    R.active.forEach((a) => { a.elapsed_s = Math.max(0, Math.round(now - a.started)); a.remaining_s = Math.max(0, Math.round(a.until - now)); });
+    const sig = R.active.map((a) => a.id).join();
+    if (sig !== lastRecSig) { lastRecSig = sig; loadRecordings(); }
+    const curRec = S.station && R.active.find((a) => a.station === S.station.name);
+    $("btn-rec").classList.toggle("lit", R.active.length > 0);
+    $("btn-rec").title = R.active.length ? "Stop recording" : "Record the current station (60 min)";
+    $("rec-chip").hidden = !R.active.length;
+    $("rec-chip").textContent = R.active.length ? `● REC ${dur(R.active[0].elapsed_s).slice(1)}` + (R.active.length > 1 ? ` +${R.active.length - 1}` : "") : "● REC";
+    $("rec-folder").textContent = (recFolder || R.dir).toUpperCase();
+    $("rec-folder").title = recFolder || R.dir;
+    const act = R.active.map((a) => `
+      <div class="recf on" data-id="${esc(a.id)}"><span class="live"></span>
+        <div><b>${esc(a.station)}</b><small>RECORDING · ${dur(a.elapsed_s)} · ${mb(a.bytes)} · ${a.tracks} TRACKS · ${Math.ceil(a.remaining_s / 60)} MIN LEFT</small></div>
+        <div class="acts"><button class="key xs" data-act="stop" title="Stop and save"><svg><use href="#i-stop"/></svg></button></div></div>`).join("");
+    const files = recFiles.filter((f) => !f.recording).map((f) => `
+      <div class="recf" data-file="${esc(f.file)}"><span class="live"></span>
+        <div><b title="${esc(f.file)}">${esc(f.station || f.file)}</b><small>${esc(new Date((f.started || f.modified) * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }).toUpperCase())} · ${f.duration_s ? dur(f.duration_s) + " · " : ""}${mb(f.bytes)}${f.tracks ? " · " + f.tracks + " TRACKS" : ""}</small></div>
+        <div class="acts">
+          <a class="key xs" href="/api/recordings/file/${encodeURIComponent(f.file)}?download=false" target="_blank" rel="noopener" title="Listen"><svg><use href="#i-play"/></svg></a>
+          <a class="key xs" href="/api/recordings/file/${encodeURIComponent(f.file)}" title="Download">⤓</a>
+          <button class="key xs" data-act="del" title="Delete">✕</button>
+        </div></div>`).join("");
+    $("rec-list").innerHTML = act + files || `<div class="empty">NO RECORDINGS YET — PRESS REC ON THE TRANSPORT</div>`;
+  }
+  $("rec-list").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-act]"); if (!b) return;
+    if (b.dataset.act === "stop") api("/api/record/stop", { id: b.closest(".recf").dataset.id });
+    else if (b.dataset.act === "del") {
+      const f = b.closest(".recf").dataset.file;
+      if (confirm(`Delete ${f}? This removes the file from disk.`)) api("/api/recordings/delete", { id: f }).then(loadRecordings);
+    }
+  });
+  $("btn-rec").onclick = () => {
+    if (S?.recording?.active.length) return api("/api/record/stop", {});
+    if (!S?.station) return toast("Tune a station first, then press REC.", true);
+    api("/api/record/start", { minutes: 60 }).then((j) => toast(`● Recording ${j.recording.station} (60 min max)`)).catch((er) => toast(er.message, true));
+  };
 
   // ── CONNECT panel ───────────────────────────
   let snippets = [], snipSel = "url", reveal = false;
@@ -375,12 +539,15 @@
           ${s.favicon ? `<img src="${esc(s.favicon)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.outerHTML='<div class=fav>${esc((s.name || "?")[0])}</div>'">` : `<div class="fav">${esc((s.name || "?")[0])}</div>`}
           <div class="info"><div class="n">${esc(s.name)}</div><div class="d">${esc([s.country, s.codec, s.bitrate ? s.bitrate + "k" : "", s.tags].filter(Boolean).join(" · "))}</div></div>
           <div class="acts">
+            <button class="key small" data-fav="${i}" title="Add to favourites"><svg width="14" height="14"><use href="#i-star"/></svg></button>
             <select data-i="${i}" aria-label="Store to preset"><option value="">STORE…</option>${[1, 2, 3, 4, 5, 6, 7, 8].map((n) => `<option value="${n}">P${pad(n)}</option>`).join("")}</select>
             <button class="key small key-main" data-play="${i}"><svg width="14" height="14"><use href="#i-play"/></svg></button>
           </div>
         </div>`).join("") : (j.ok ? `<div class="empty">NO STATIONS FOUND</div>` : ""));
   });
   $("results").addEventListener("click", (e) => {
+    const fv = e.target.closest("[data-fav]");
+    if (fv) { const st = lastResults[+fv.dataset.fav]; api("/api/favorites", { target: st.id }).then(() => toast(`★ ${st.name} added to favourites`)); return; }
     const b = e.target.closest("[data-play]"); if (!b) return;
     arm(); api("/api/play", { target: lastResults[+b.dataset.play].id });
   });
@@ -438,6 +605,7 @@
       S.uptime += 1;
       $("uptime").textContent = "UPTIME " + dur(S.uptime);
       if (S.message && S.message.until < Date.now() / 1000) { S.message = null; $("vfd-msg").hidden = true; }
+      if (S.recording?.active.length) renderRecording();
     }
   }, 1000);
 

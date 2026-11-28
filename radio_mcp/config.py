@@ -7,7 +7,7 @@ import tomllib
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 DATA_DIR = Path(os.environ.get("RADIO_MCP_HOME", Path.home() / ".radio-mcp"))
 CONFIG_PATH = DATA_DIR / "config.toml"
 LOOPBACK = {"127.0.0.1", "localhost", "::1"}
@@ -24,6 +24,10 @@ class Config:
     tool_profile: str = "full"       # full | lite
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5:7b"
+    recordings_dir: str = ""         # empty = ~/.radio-mcp/recordings
+    max_record_minutes: int = 240
+    health_check_hours: float = 12
+    auto_repair: bool = False
 
     # ── derived ──
     @property
@@ -52,17 +56,21 @@ _DOC = {
     "output": "Where audio plays: \"browser\" (the GUI tab) or \"mpv\" (headless on this machine).",
     "metadata": "Read now-playing titles from streams (opens a light second connection).",
     "open_browser": "Open the GUI automatically when the server starts.",
-    "tool_profile": "MCP tools to expose: \"full\" (15 tools) or \"lite\" (6 core tools, best for small local models).",
+    "tool_profile": "MCP tools to expose: \"full\" (all tools) or \"lite\" (6 core tools, best for small local models).",
     "ollama_url": "Ollama server used by `radio-mcp dj` and `radio-mcp doctor`.",
     "ollama_model": "Default Ollama model for `radio-mcp dj` (must support tool calling).",
+    "recordings_dir": "Folder for recordings. Empty = recordings/ inside the radio-mcp data folder.",
+    "max_record_minutes": "Longest single recording allowed, in minutes (protects your disk).",
+    "health_check_hours": "How often favourites and presets are checked for dead streams. 0 = never automatically.",
+    "auto_repair": "When a favourite goes dead, automatically swap in a working stream of the same station.",
 }
 
 
 def _toml_value(v) -> str:
     if isinstance(v, bool):
         return "true" if v else "false"
-    if isinstance(v, int):
-        return str(v)
+    if isinstance(v, (int, float)):
+        return f"{v:g}" if isinstance(v, float) else str(v)
     return '"' + str(v).replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
@@ -100,6 +108,8 @@ def load(create: bool = False) -> Config:
         if os.environ.get(var):
             setattr(cfg, key, os.environ[var])
     cfg.port = int(cfg.port)
+    cfg.max_record_minutes = int(cfg.max_record_minutes)
+    cfg.health_check_hours = float(cfg.health_check_hours)
     if cfg.ollama_url and not cfg.ollama_url.startswith("http"):
         cfg.ollama_url = "http://" + cfg.ollama_url  # OLLAMA_HOST is often host:port
     if cfg.tool_profile not in ("full", "lite"):

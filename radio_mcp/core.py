@@ -83,6 +83,47 @@ DEFAULT_PRESETS = [
 ]
 
 
+# ───────────────────────────────────────────────── ICY metadata ──
+def parse_title(raw: bytes) -> str:
+    text = raw.rstrip(b"\0").decode("utf-8", "replace")
+    m = re.search(r"StreamTitle='(.*?)';", text, re.S)
+    return (m.group(1) if m else "").strip()
+
+
+class IcyDemux:
+    """Splits an ICY stream into clean audio bytes and StreamTitle updates."""
+
+    def __init__(self, metaint: int):
+        self.metaint = metaint
+        self.left = metaint
+        self.buf = bytearray()
+
+    def feed(self, chunk: bytes) -> tuple[bytes, list[str]]:
+        if not self.metaint:
+            return chunk, []
+        self.buf += chunk
+        out, titles = bytearray(), []
+        while True:
+            if self.left:
+                take = min(self.left, len(self.buf))
+                out += self.buf[:take]
+                del self.buf[:take]
+                self.left -= take
+                if self.left:
+                    break
+            if not self.buf:
+                break
+            ln = self.buf[0] * 16
+            if len(self.buf) < 1 + ln:
+                break
+            meta = bytes(self.buf[1:1 + ln])
+            del self.buf[:1 + ln]
+            self.left = self.metaint
+            if ln and (t := parse_title(meta)):
+                titles.append(t)
+        return bytes(out), titles
+
+
 # ───────────────────────────────────────────────── server-side player ──
 class MpvPlayer:
     """Optional headless output: plays audio on this machine via mpv (Linux, macOS, Windows)."""
@@ -147,6 +188,9 @@ DEFAULT_PERMS: dict[str, Any] = {
     "search": True,       # station directory lookups
     "sleep": True,        # sleep timer
     "messages": True,     # show_message on the display
+    "library": True,      # add / remove favourites, health checks, repairs
+    "schedule": True,     # alarms, timed shows and recordings, stop timers
+    "record": True,       # start / stop recordings (writes files to disk)
 }
 PERM_LABELS = {
     "tune": "change stations or start/stop playback",
@@ -155,6 +199,9 @@ PERM_LABELS = {
     "search": "search the station directory",
     "sleep": "set the sleep timer",
     "messages": "post messages on the display",
+    "library": "change the favourites library",
+    "schedule": "change alarms and schedules",
+    "record": "record streams to disk",
 }
 
 
@@ -192,6 +239,23 @@ class Radio:
         self._sleep_task: Optional[asyncio.Task] = None
         self._http: Optional[httpx.AsyncClient] = None
         self._last_audio_state = ""
+        from .library import Library
+        from .recorder import Recorder
+        from .scheduler import Scheduler
+        self.library = Library(self)
+        self.scheduler = Scheduler(self)
+        self.recorder = Recorder(self)
+
+    def apply_config(self, cfg) -> None:
+        """Push config.toml settings into the engine and its subsystems."""
+        self.configure(cfg.output, cfg.metadata, cfg.tool_profile, bool(cfg.token))
+        self.library.interval_h = float(cfg.health_check_hours)
+        self.library.auto_repair = bool(cfg.auto_repair)
+        self.recorder.configure(cfg.recordings_dir, int(cfg.max_record_minutes))
+
+    def start_background(self) -> None:
+        self.library.start()
+        self.scheduler.start()
 
     # ── infra ──
     @property
@@ -223,6 +287,8 @@ class Radio:
                     st = Station.from_dict(s)
                     self.catalog[st.id] = st
                 self.perms.update({k: v for k, v in d.get("permissions", {}).items() if k in DEFAULT_PERMS})
+                self.library.load(d)
+                self.scheduler.load(d)
             except Exception as e:  # corrupt state shouldn't brick the radio
                 log.warning("could not load state: %s", e)
         for s in self.presets:
@@ -243,6 +309,8 @@ class Radio:
                 "last_station": asdict(self.station) if self.station else None,
                 "library": [asdict(s) for s in recent],
                 "permissions": self.perms,
+                **self.library.dump(),
+                **self.scheduler.dump(),
             }
             tmp = DATA_DIR / "state.json.tmp"
             tmp.write_text(json.dumps(data, indent=1))
@@ -368,6 +436,9 @@ class Radio:
             "mcp": {"calls": self.mcp_calls, "last": self.mcp_last, "profile": self.tool_profile,
                     "clients": sorted(self.mcp_clients.values(), key=lambda c: -c["last"])[:8]},
             "permissions": self.perms, "auth": self.auth,
+            "library": self.library.snapshot(),
+            "schedule": self.scheduler.snapshot(),
+            "recording": self.recorder.snapshot(),
         }
 
     def status_for_llm(self) -> dict:
@@ -387,6 +458,12 @@ class Radio:
             "audio": a,
             "sleep_timer_min_left": round((self.sleep_at - time.time()) / 60, 1) if self.sleep_at else None,
         }
+        nxt = self.scheduler.next_event()
+        if nxt:
+            d["next_scheduled"] = nxt
+        recs = self.recorder.active_brief()
+        if recs:
+            d["recording"] = recs
         limits = {k: v for k, v in self.perms.items() if v is False}
         if self.perms["max_volume"] < 100:
             limits["max_volume"] = self.perms["max_volume"]
@@ -432,7 +509,8 @@ class Radio:
 
     def local_matches(self, text: str) -> list[Station]:
         t = text.lower()
-        pool = {s.id: s for s in [*filter(None, self.presets), *self.catalog.values()]}.values()
+        pool = {s.id: s for s in [*self.library.stations(), *filter(None, self.presets),
+                                   *self.catalog.values()]}.values()
         exact = [s for s in pool if s.name.lower() == t]
         part = [s for s in pool if s not in exact and (t in s.name.lower() or t in s.tags.lower())]
         return exact + part
@@ -477,6 +555,7 @@ class Radio:
         self.session += 1
         self.now_title, self.stream_meta = "", {}
         self.catalog[st.id] = st
+        self.library.on_play(st)
         self.note(src, f"TUNE → {st.name}")
         self._start_icy(url)
         if self.player:
@@ -498,12 +577,13 @@ class Radio:
         self.note(src, "STOP")
         self.publish()
 
-    async def set_volume(self, level: int, src: str) -> None:
+    async def set_volume(self, level: int, src: str, quiet: bool = False) -> None:
         self.volume = max(0, min(100, int(level)))
         if self.player:
             await self.player.set_volume(self.eff_volume())
-        self.note(src, f"LEVEL {self.volume:03d}")
-        self.save()
+        if not quiet:
+            self.note(src, f"LEVEL {self.volume:03d}")
+            self.save()
         self.publish()
 
     async def set_mute(self, muted: bool, src: str) -> None:
@@ -574,6 +654,8 @@ class Radio:
             self._last_audio_state = s
             if state == "error" and error:
                 self.note("gui", f"AUDIO ERROR: {error}", "error")
+                if self.station:
+                    self.library.suspect(self.station)
             self.publish()
 
     # ── ICY in-stream metadata (now playing) ──
@@ -603,19 +685,12 @@ class Radio:
                         metaint = int(h.get("icy-metaint") or 0)
                         if not metaint:
                             return  # stream carries no titles; nothing more to learn
-                        buf = bytearray()
+                        demux = IcyDemux(metaint)
                         async for chunk in r.aiter_raw():
                             if self.session != session or not self.playing:
                                 return
-                            buf += chunk
-                            while len(buf) > metaint:
-                                ln = buf[metaint] * 16
-                                if len(buf) < metaint + 1 + ln:
-                                    break
-                                raw = bytes(buf[metaint + 1: metaint + 1 + ln])
-                                del buf[: metaint + 1 + ln]
-                                if ln:
-                                    self._on_meta(raw)
+                            for title in demux.feed(chunk)[1]:
+                                self._on_title(title)
                 backoff = 2.0
             except asyncio.CancelledError:
                 raise
@@ -625,9 +700,9 @@ class Radio:
             backoff = min(backoff * 2, 60)
 
     def _on_meta(self, raw: bytes) -> None:
-        text = raw.rstrip(b"\0").decode("utf-8", "replace")
-        m = re.search(r"StreamTitle='(.*?)';", text, re.S)
-        title = (m.group(1) if m else "").strip()
+        self._on_title(parse_title(raw))
+
+    def _on_title(self, title: str) -> None:
         if title and title != self.now_title:
             self.now_title = title
             self.history.append({"t": time.time(), "title": title,
@@ -639,6 +714,9 @@ class Radio:
         for t in (self._icy_task, self._sleep_task):
             if t:
                 t.cancel()
+        self.scheduler.stop()
+        self.library.stop()
+        await self.recorder.stop_all("sys")
         if self.player:
             await self.player.stop()
         if self._http:

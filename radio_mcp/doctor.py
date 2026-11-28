@@ -7,6 +7,7 @@ import os
 import shutil
 import socket
 import sys
+from pathlib import Path
 
 import httpx
 
@@ -100,6 +101,17 @@ def run() -> int:
                     "press ARM in the GUI once" if a["state"] == "blocked" else "")
             else:
                 rep.warn("audio output", "no GUI tab open: nothing will be audible", f"open {cfg.base_url}/")
+            full = st.json()
+            nxt = (full.get("schedule") or {}).get("next")
+            if nxt:
+                rep.ok("schedule", f"next: {nxt['kind']} {nxt['when']}")
+            if (full.get("schedule") or {}).get("warning"):
+                rep.warn("alarms", "alarms play through the GUI tab, and none is armed",
+                         "keep a GUI tab open and armed, or: radio-mcp config set output mpv")
+            dead = [f["name"] for f in (full.get("library") or {}).get("favorites", []) if f.get("health") == "dead"]
+            if dead:
+                rep.warn("favourites", f"{len(dead)} dead stream(s): {', '.join(dead[:3])}",
+                         "radio-mcp repair <name>   (or REPAIR in the GUI)")
         except httpx.HTTPStatusError as e:
             rep.fail("REST API", f"HTTP {e.response.status_code}",
                      "token mismatch: check config.toml" if e.response.status_code == 401 else "")
@@ -116,6 +128,14 @@ def run() -> int:
     else:
         rep.fail("server", f"port {cfg.port} is used by another program",
                  "pick another port: radio-mcp config set port 8766")
+    rdir = Path(cfg.recordings_dir).expanduser() if cfg.recordings_dir else config_mod.DATA_DIR / "recordings"
+    try:
+        rdir.mkdir(parents=True, exist_ok=True)
+        free = shutil.disk_usage(rdir).free / 1e9
+        (rep.ok if free > 2 else rep.warn)("recordings", f"{rdir} ({free:.0f} GB free)",
+                                           "" if free > 2 else "low disk space: set recordings_dir to another drive")
+    except OSError as e:
+        rep.warn("recordings", f"{rdir}: {e.strerror}", "radio-mcp config set recordings_dir <folder>")
     if cfg.output == "mpv":
         (rep.ok if shutil.which("mpv") else rep.fail)("mpv", shutil.which("mpv") or "not found",
                                                       "" if shutil.which("mpv") else "install mpv or set output = \"browser\"")

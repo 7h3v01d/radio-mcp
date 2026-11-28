@@ -97,7 +97,7 @@ async def test_kill_switch_blocks_everything(radio):
 async def test_annotations_and_lite_profile(radio):
     async with Client(create_mcp(radio)) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
-    assert len(tools) == 15
+    assert len(tools) == 27
     assert tools["radio_status"].annotations.read_only_hint is True
     assert tools["play"].annotations.read_only_hint is False
     assert tools["clear_preset"].annotations.destructive_hint is True
