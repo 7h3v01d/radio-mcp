@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RADIO//MCP</title>
+<link rel="stylesheet" href="/static/fonts/fonts.css">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='2' fill='%23111'/><circle cx='8' cy='8' r='4' fill='%23ffb000'/></svg>">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute">
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v9M6.3 6.3a8 8 0 1 0 11.4 0" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M11 5v14L2 12zM21 5v14l-9-7z" fill="currentColor"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M13 5v14l9-7zM3 5v14l9-7z" fill="currentColor"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><path d="M8 8h11v12H8zM5 16V4h11" fill="none" stroke="currentColor" stroke-width="2"/></symbol>
+</svg>
+
+<main class="rack">
+  <!-- ── HEADER ─────────────────────────────── -->
+  <header class="unit panel head">
+    <div class="brand">
+      <div class="logo">RADIO<em>//</em>MCP</div>
+      <div class="model">RM-1 DIGITAL TUNER · MODEL CONTEXT PROTOCOL CONTROL UNIT</div>
+    </div>
+    <div class="leds">
+      <div class="led" id="led-pwr"><b></b><span>ARM</span></div>
+      <div class="led" id="led-link"><b></b><span>LINK</span></div>
+      <div class="led" id="led-mcp"><b></b><span>MCP</span></div>
+      <div class="led" id="led-audio"><b></b><span>AUDIO</span></div>
+    </div>
+    <div class="clock"><span id="clock">--:--:--</span><small id="uptime">UPTIME 00:00:00</small></div>
+    <div class="hazard"></div>
+  </header>
+
+  <!-- ── DISPLAY ────────────────────────────── -->
+  <section class="unit panel display screws">
+    <div class="vfd">
+      <div class="vfd-top">
+        <span class="chip" id="ch">CH --</span>
+        <span id="codec">---</span>
+        <span id="br">--- KBPS</span>
+        <span id="country">--</span>
+        <span class="grow"></span>
+        <span class="chip state" id="state-word">STANDBY</span>
+      </div>
+      <div class="station" id="station-name">NO SIGNAL</div>
+      <div class="ticker"><div class="ticker-inner" id="now-title">— AWAITING CARRIER —</div></div>
+      <div class="vfd-bottom">
+        <canvas id="spectrum" aria-hidden="true"></canvas>
+        <div class="meta-col">
+          <div><label>GENRE</label><span id="genre">—</span></div>
+          <div><label>OUTPUT</label><span id="output">—</span></div>
+          <div><label>SLEEP</label><span id="sleep-left">OFF</span></div>
+        </div>
+      </div>
+      <div class="vfd-msg" id="vfd-msg" hidden><span class="msg-tag">MCP://MSG</span><span id="vfd-msg-text"></span></div>
+      <div class="arm-overlay" id="arm-overlay">
+        <button id="arm-big" class="arm-btn"><svg><use href="#i-power"/></svg>ARM AUDIO OUTPUT</button>
+        <small>Browsers need one click before a page may play sound. After this, your LLM can drive the radio hands-free.</small>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── CONTROLS ───────────────────────────── -->
+  <section class="unit panel controls screws">
+    <div class="plate-label">TRANSPORT</div>
+    <div class="transport">
+      <button class="key" id="btn-arm" title="Arm audio in this browser"><svg><use href="#i-power"/></svg><span>ARM</span></button>
+      <button class="key" id="btn-prev" title="Previous preset"><svg><use href="#i-prev"/></svg><span>PREV</span></button>
+      <button class="key key-main" id="btn-play" title="Play / stop"><svg><use href="#i-play" id="play-icon"/></svg><span id="play-label">PLAY</span></button>
+      <button class="key" id="btn-next" title="Next preset"><svg><use href="#i-next"/></svg><span>NEXT</span></button>
+    </div>
+    <div class="vol">
+      <div class="knob-housing">
+        <div class="ticks" id="ticks"></div>
+        <div class="knob" id="knob" tabindex="0" role="slider" aria-label="Volume" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+      </div>
+      <div class="vol-side">
+        <div class="plate-label">LEVEL</div>
+        <div class="seg" id="vol-val">070</div>
+        <div class="bar"><div id="vol-bar"></div></div>
+        <button class="key small" id="btn-mute">MUTE</button>
+      </div>
+    </div>
+    <div class="sleep">
+      <div class="plate-label">SLEEP TIMER</div>
+      <div class="seg-btns" id="sleep-btns">
+        <button data-m="0">OFF</button><button data-m="15">15</button><button data-m="30">30</button><button data-m="60">60</button><button data-m="90">90</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ── PRESETS ────────────────────────────── -->
+  <section class="unit panel presets">
+    <div class="panel-title">
+      <h2>PRESET BANK</h2>
+      <span class="hint" id="preset-hint">CLICK TO TUNE · STORE THEN SLOT TO SAVE · RIGHT-CLICK TO CLEAR</span>
+      <button class="key small" id="btn-store">STORE</button>
+    </div>
+    <div class="preset-grid" id="presets"></div>
+  </section>
+
+  <!-- ── SEARCH ─────────────────────────────── -->
+  <section class="unit panel search">
+    <div class="panel-title"><h2>STATION DIRECTORY</h2><span class="hint">RADIO-BROWSER.INFO · 50K+ STATIONS</span></div>
+    <form id="search-form" class="search-form">
+      <input id="q" placeholder="NAME or STREAM URL" autocomplete="off">
+      <input id="tag" placeholder="TAG (jazz, news…)" autocomplete="off">
+      <input id="cc" placeholder="CC" maxlength="40" autocomplete="off">
+      <button class="key small key-main" type="submit">SCAN</button>
+    </form>
+    <div class="results" id="results"><div class="empty">ENTER A QUERY AND PRESS SCAN — OR PASTE A STREAM URL</div></div>
+  </section>
+
+  <!-- ── LOG ────────────────────────────────── -->
+  <section class="unit panel console">
+    <div class="panel-title"><h2>EVENT BUS</h2><span class="hint" id="mcp-count">MCP CALLS 0</span></div>
+    <div class="log" id="log"></div>
+  </section>
+
+  <!-- ── HISTORY ────────────────────────────── -->
+  <section class="unit panel history">
+    <div class="panel-title"><h2>TRACK LOG</h2><span class="hint">FROM ICY STREAM METADATA</span></div>
+    <ol class="tracks" id="tracks"><li class="empty">NO TITLES RECEIVED YET</li></ol>
+  </section>
+
+  <!-- ── MCP ────────────────────────────────── -->
+  <section class="unit panel mcp">
+    <div class="panel-title"><h2>MCP INTERFACE</h2><span class="hint">OPEN PROTOCOL · ANY MCP CLIENT · LOCAL ONLY</span></div>
+    <div class="endpoint">
+      <label>MCP URL</label>
+      <code id="mcp-url">http://localhost:8765/mcp</code>
+      <button class="key small icon" id="copy-url" title="Copy"><svg><use href="#i-copy"/></svg></button>
+    </div>
+    <div class="tools" id="tools"></div>
+  </section>
+
+  <footer class="foot">RADIO//MCP <span id="ver"></span> · AUDIO PLAYS IN THIS BROWSER · STATE SHARED WITH EVERY CONNECTED AGENT</footer>
+</main>
+
+<audio id="audio" preload="none"></audio>
+<div class="toast" id="toast" hidden></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

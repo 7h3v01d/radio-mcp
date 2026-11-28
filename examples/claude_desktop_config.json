@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "radio": {
+      "command": "radio-mcp",
+      "args": ["--stdio"]
+    }
+  }
+}
