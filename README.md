@@ -9,6 +9,8 @@ A digital radio station your LLM can drive, and you stay in charge of. Everythin
 
 All of these share **one live radio**. When the model tunes a station, the GUI updates instantly, and the event log shows who did what.
 
+<img width="2720" height="4288" alt="screenshot" src="screenshot.png" />
+
 ---
 
 ## 1 · Install (one command)
